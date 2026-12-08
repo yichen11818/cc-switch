@@ -368,8 +368,10 @@ pub fn read_json_file<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, AppE
     }
 
     let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    // Windows 编辑器（如记事本、PowerShell 5.1）可能写入 UTF-8 BOM，serde_json 默认拒绝解析。
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
 
-    serde_json::from_str(&content).map_err(|e| AppError::json(path, e))
+    serde_json::from_str(content).map_err(|e| AppError::json(path, e))
 }
 
 /// 递归排序 JSON 对象的键（按字母顺序），确保序列化输出是确定性的
@@ -1239,6 +1241,37 @@ mod tests {
             dir, expected,
             "测试 home 优先：不得回退到 HOME 下的旧库目录"
         );
+    }
+
+    #[test]
+    fn read_json_file_accepts_leading_utf8_bom() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "\u{feff}{\"env\":{\"KEY\":\"val\"}}").expect("write bom json");
+
+        let parsed: Value = read_json_file(&path).expect("should strip leading UTF-8 BOM");
+        assert_eq!(parsed["env"]["KEY"], "val");
+    }
+
+    #[test]
+    fn read_json_file_rejects_invalid_json_after_bom() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("broken.json");
+        fs::write(&path, "\u{feff}{not-json}").expect("write invalid bom json");
+
+        let err = read_json_file::<Value>(&path).expect_err("invalid JSON after BOM must fail");
+        assert!(matches!(err, AppError::Json { .. }));
+    }
+
+    #[test]
+    fn read_json_file_rejects_duplicate_leading_utf8_bom() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let path = dir.path().join("double-bom.json");
+        fs::write(&path, "\u{feff}\u{feff}{\"ok\":true}").expect("write double bom json");
+
+        let err = read_json_file::<Value>(&path)
+            .expect_err("only a single leading BOM should be stripped");
+        assert!(matches!(err, AppError::Json { .. }));
     }
 }
 
